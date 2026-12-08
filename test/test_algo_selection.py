@@ -25,7 +25,7 @@ def _matrix_family():
 
 
 def _conv_algos(dtype, c, k, op_type=ConvOpType.kForward, bias=None,
-                scale=None, out_dtype=None):
+                scale=None, out_dtype=None, mask_width=-1):
     from spconv.algo import CONV_CPP
     n = 1000
     inp = tv.zeros([n, c], dtype, 0)
@@ -37,7 +37,7 @@ def _conv_algos(dtype, c, k, op_type=ConvOpType.kForward, bias=None,
         inp, weight, out, NHWC.layout_type.value, NHWC.layout_type.value,
         NHWC.layout_type.value, NHWC.interleave, NHWC.interleave,
         NHWC.interleave, torch.cuda.get_device_capability(), op_type.value,
-        -1, True, False, use_tf32=False,
+        mask_width, True, False, use_tf32=False,
         bias=bias if bias is not None else tv.Tensor(),
         scale=scale if scale is not None else tv.Tensor())
 
@@ -58,6 +58,18 @@ def test_f16_conv_unaligned_channels_use_matrix_kernels():
     assert desps
     assert {d.algo for d in desps} == {family}
     assert all(d.access_per_vector == 0 for d in desps)
+
+
+# backward weight kernels run with the mask width of the forward kernel,
+# which is its tile M: 32, 64 or 128 for the matrix instruction kernels
+@pytest.mark.parametrize("mask_width", [32, 64, 128])
+@pytest.mark.parametrize("c, k", [(64, 64), (47, 47)])
+def test_f16_conv_backward_weight_uses_matrix_kernels(c, k, mask_width):
+    family = _matrix_family()
+    desps = _conv_algos(tv.float16, c, k, ConvOpType.kBackwardWeight,
+                        mask_width=mask_width)
+    assert desps
+    assert {d.algo for d in desps} == {family}
 
 
 def test_f16_gemm_uses_matrix_kernels():
