@@ -184,6 +184,21 @@ You need to ensure ```pip list | grep spconv``` and ```pip list | grep cumm``` s
 5. ```git clone https://github.com/traveller59/spconv```, ```cd ./spconv```, ```pip install -e .```
 6. in python, ```import spconv``` and wait for build finish.
 
+### Build for AMD GPUs (ROCm)
+
+spconv builds for AMD GPUs on top of a cumm build for ROCm (see "Build for AMD GPUs (ROCm)" in cumm's README); spconv uses the same ROCm installation and GPU targets as that cumm build. On Linux:
+
+0. uninstall spconv and cumm installed by pip
+1. install build-essential and the ROCm SDK, for example the ROCm Python packages: ```pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==10.2.*" rocm-sdk-device-gfx942``` (one ```rocm-sdk-device-<gfx>``` package per GPU target), and a ROCm build of PyTorch
+2. ```pip install pccm ccimport pybind11 fire numpy```
+3. ```git clone https://github.com/FindDefinition/cumm```, ```cd ./cumm```, ```pip install --no-build-isolation -e .```
+4. ```git clone https://github.com/traveller59/spconv```, ```cd ./spconv```, ```pip install --no-build-isolation -e .```
+5. in python, ```import spconv``` and wait for build finish.
+
+GPU targets come from ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942``` or ```"gfx90a;gfx942;gfx1100"```); the default is the GPUs of the machine. For a wheel, run ```SPCONV_DISABLE_JIT=1 pip wheel . --no-build-isolation --no-deps``` in step 4. The package is named after the ROCm version of the cumm build, for example ```spconv-rocm102``` for ROCm 10.2, and needs the ```cumm-rocm102``` package of that version.
+
+f16 convolutions use the matrix instruction kernels of the GPU: MFMA on CDNA GPUs (gfx90a, gfx942, gfx950) and WMMA on RDNA GPUs (gfx1100-gfx1103, gfx1150-gfx1153, gfx1200, gfx1201, gfx1250). int8 inference uses DP4A SIMT kernels. Kernels for a GPU that the package wasn't built for are compiled at run time with hipRTC, which needs the system C++ headers (build-essential).
+
 ### Build wheel from source (not recommend, this is done in CI.)
 
 You need to rebuild ```cumm``` first if you are build along a CUDA version that not provided in prebuilts.
