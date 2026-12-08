@@ -14,6 +14,7 @@ from .alloc import ExternalAllocator
 from cumm.common import CompileInfo
 from .inference import InferenceOps
 if CUMM_HIP_BUILD:
+    from cumm.common import CummNVRTCLink
     from cumm.gemm.algospec.core import (_AMD_MFMA_GFX, AMD_WMMA_GFX11,
                                          AMD_WMMA_GFX12, AMD_WMMA_GFX1250,
                                          get_available_algo_str_from_gfx)
@@ -503,7 +504,8 @@ class HipDeviceAlgos(pccm.Class):
     GPUs share 11.0), so kernels are selected by gfx target instead."""
     def __init__(self):
         super().__init__()
-        self.add_dependency(TensorView)
+        # CompileInfo's HIP runtime query references hipRTC, so link it
+        self.add_dependency(TensorView, CummNVRTCLink)
         self.add_include("algorithm", "mutex", "string", "unordered_map",
                          "vector")
 
