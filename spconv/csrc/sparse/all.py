@@ -27,7 +27,7 @@ from .indices import SparseConvIndicesKernel, CudaCommonKernel, SparseConvIndice
 from .maxpool import IndiceMaxPool, IndiceMaxPoolCPU
 from .gather import GatherCPU
 from .alloc import ExternalAllocator, ThrustAllocator
-from spconv.constants import SPCONV_DIRECT_TABLE_HASH_SIZE_SCALE, AllocKeys
+from spconv.constants import SPCONV_DIRECT_TABLE_HASH_SIZE_SCALE, AllocKeys, THRUST_PAR, CUMM_HIP_BUILD
 import re
 import os 
 from cumm.gemm.codeops import dispatch
@@ -37,7 +37,10 @@ class CustomThrustLib(pccm.Class):
         self.add_dependency(ThrustLib)
         # https://github.com/NVIDIA/thrust/issues/1401#issuecomment-806403746
         if compat.InLinux:
-            self.build_meta.add_public_cflags("nvcc", "-Xcompiler -fno-gnu-unique", "-Xcompiler -fvisibility=hidden")
+            if CUMM_HIP_BUILD:
+                self.build_meta.add_public_cflags("clang++", "-fvisibility=hidden")
+            else:
+                self.build_meta.add_public_cflags("nvcc", "-Xcompiler -fno-gnu-unique", "-Xcompiler -fvisibility=hidden")
 
 
 class ThrustCustomAllocatorV2(pccm.Class, pccm.pybind.PybindClassMixin):
@@ -979,8 +982,8 @@ class SpconvOps(pccm.Class):
                 using T = tv::mp_rename<tv::mp_repeat_c<tv::mp_list<T_>, I>, thrust::tuple>;
                 thrust::device_ptr<T> ptr_tr(reinterpret_cast<T*>(data.data_ptr<T_>()));
                 thrust::device_ptr<int32_t> ptr_k(indices.data_ptr<int32_t>());
-                auto thrust_ctx = thrust::cuda::par.on(stream_cu);
-                auto ctx2 = thrust::cuda::par(allocator).on(stream_cu);
+                auto thrust_ctx = {THRUST_PAR}.on(stream_cu);
+                auto ctx2 = {THRUST_PAR}(allocator).on(stream_cu);
                 thrust::sort_by_key(ctx2, ptr_tr, ptr_tr + data.dim(0), ptr_k);
             }});
             """)
@@ -1046,7 +1049,7 @@ class SpconvOps(pccm.Class):
             MaskedElementComp<T> op_comp{{masks_ptr[0]}};
             thrust::device_ptr<T> ptr_tr(data.data_ptr<T>());
             thrust::device_ptr<int32_t> ptr_k(indices.data_ptr<int32_t>());
-            auto thrust_ctx = thrust::cuda::par.on(stream_cu);
+            auto thrust_ctx = {THRUST_PAR}.on(stream_cu);
             thrust::sort_by_key(thrust_ctx, ptr_tr, ptr_tr + data.dim(0), ptr_k, op_comp);
             if (mask_output){{
                 launcher(mask_input<T>, data.data_ptr<T>(), masks_ptr[0], data.dim(0));
@@ -1110,7 +1113,7 @@ class SpconvOps(pccm.Class):
             thrust::device_ptr<T> ptr_tr(data.data_ptr<T>());
             thrust::device_ptr<int32_t> ptr_k(indices.data_ptr<int32_t>());
             // auto thrust_ctx = thrust::cuda::par.on(stream_cu);
-            auto ctx2 = thrust::cuda::par(allocator).on(stream_cu);
+            auto ctx2 = {THRUST_PAR}(allocator).on(stream_cu);
             thrust::sort_by_key(ctx2, ptr_tr, ptr_tr + data.dim(0), ptr_k, op_comp);
             if (mask_output){{
                 launcher(mask_input<T>, data.data_ptr<T>(), masks_ptr[0], data.dim(0));
@@ -1335,7 +1338,7 @@ class SpconvOps(pccm.Class):
             using T = TV_DECLTYPE(I);
             thrust::device_ptr<T> ptr_tr(data.data_ptr<T>());
             thrust::device_ptr<int32_t> ptr_k(indices.data_ptr<int32_t>());
-            auto thrust_ctx = thrust::cuda::par.on(stream_cu);
+            auto thrust_ctx = {THRUST_PAR}.on(stream_cu);
             thrust::stable_sort_by_key(thrust_ctx, ptr_tr, ptr_tr + data.dim(0), ptr_k, SmallOrEqualTo<uint32_t>());
         }});
         // tv::ssprint("SORT BY KEY TIME", data.dim(0), timer.report() / 1000.0);
@@ -1545,7 +1548,7 @@ class SpconvOps(pccm.Class):
         tv::dispatch<int32_t, int64_t>(data.dtype(), [&](auto I){{
             using T = TV_DECLTYPE(I);
             thrust::device_ptr<T> ptr_tr(data.data_ptr<T>());
-            auto thrust_ctx = thrust::cuda::par(allocator).on(reinterpret_cast<cudaStream_t>(stream_int));
+            auto thrust_ctx = {THRUST_PAR}(allocator).on(reinterpret_cast<cudaStream_t>(stream_int));
             thrust::sort(thrust_ctx, ptr_tr, ptr_tr + uniq_size);
             auto new_end = thrust::unique(thrust_ctx, ptr_tr, ptr_tr + uniq_size);
             num_out_act = new_end - ptr_tr - 1;

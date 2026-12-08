@@ -18,12 +18,11 @@ from typing import List
 import pccm
 from pccm.utils import project_is_editable, project_is_installed
 from ccimport.compat import InWindows
-from .constants import PACKAGE_NAME, PACKAGE_ROOT, DISABLE_JIT, SPCONV_INT8_DEBUG
+from .constants import PACKAGE_NAME, PACKAGE_ROOT, DISABLE_JIT, SPCONV_INT8_DEBUG, CUMM_HIP_BUILD
 
 if project_is_installed(PACKAGE_NAME) and project_is_editable(
         PACKAGE_NAME) and not DISABLE_JIT and not SPCONV_INT8_DEBUG:
-    from spconv.core import SHUFFLE_SIMT_PARAMS, SHUFFLE_VOLTA_PARAMS, SHUFFLE_TURING_PARAMS, SHUFFLE_AMPERE_PARAMS
-    from spconv.core import IMPLGEMM_SIMT_PARAMS, IMPLGEMM_VOLTA_PARAMS, IMPLGEMM_TURING_PARAMS, IMPLGEMM_AMPERE_PARAMS
+    from spconv.core import BUILD_NATIVE_PARAMS, BUILD_IMPGEMM_PARAMS
 
     from cumm.gemm.main import GemmMainUnitTest
     from cumm.conv.main import ConvMainUnitTest
@@ -38,12 +37,11 @@ if project_is_installed(PACKAGE_NAME) and project_is_editable(
     from spconv.csrc.sparse.convops import SimpleExternalSpconvMatmul
     from spconv.csrc.sparse.inference import InferenceOps
 
-    all_shuffle = SHUFFLE_SIMT_PARAMS + SHUFFLE_VOLTA_PARAMS + SHUFFLE_TURING_PARAMS + SHUFFLE_AMPERE_PARAMS
+    all_shuffle = BUILD_NATIVE_PARAMS
     # all_shuffle = list(filter(lambda x: not x.is_nvrtc, all_shuffle))
     cu = GemmMainUnitTest(all_shuffle)
     cu.namespace = "cumm.gemm.main"
-    all_imp = (IMPLGEMM_SIMT_PARAMS + IMPLGEMM_VOLTA_PARAMS +
-               IMPLGEMM_TURING_PARAMS + IMPLGEMM_AMPERE_PARAMS)
+    all_imp = BUILD_IMPGEMM_PARAMS
     # all_imp = list(filter(lambda x: not x.is_nvrtc, all_imp))
     convcu = ConvMainUnitTest(all_imp)
     convcu.namespace = "cumm.conv.main"
@@ -67,11 +65,21 @@ if project_is_installed(PACKAGE_NAME) and project_is_editable(
         InferenceOps(),
         PointCloudCompress(),
     ]
+    build_kwargs = {}
+    if CUMM_HIP_BUILD:
+        # cumm's hipBLASLt header maps only the handle functions of
+        # cuBLASLt, so the cuBLASLt debug matmul isn't built on HIP.
+        cus = [c for c in cus if not isinstance(c, SimpleExternalSpconvMatmul)]
+        from cumm.common import get_hip_build_kwargs
+        build_kwargs = get_hip_build_kwargs()
+        # rocThrust and rocPRIM need C++17
+        build_kwargs["std"] = "c++17"
     pccm.builder.build_pybind(cus,
                               PACKAGE_ROOT / "core_cc",
                               namespace_root=PACKAGE_ROOT,
                               load_library=False,
-                              verbose=True)
+                              verbose=True,
+                              **build_kwargs)
 
     # cus_dev: List[pccm.Class] = [
     # ]
