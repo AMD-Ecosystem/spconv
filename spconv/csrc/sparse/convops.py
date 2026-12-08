@@ -6,13 +6,17 @@ from cumm.conv.main import ConvMainUnitTest
 from cumm.gemm.algospec.core import (_GEMM_MIN_ARCH_TO_ALGO, GemmAlgo,
                                      ShuffleStrideType)
 from cumm.gemm.main import GemmMainUnitTest
-from spconv.constants import NDIM_DONT_CARE, SPCONV_BWD_SPLITK, AllocKeys
+from spconv.constants import NDIM_DONT_CARE, SPCONV_BWD_SPLITK, AllocKeys, CUMM_HIP_BUILD
 from spconv.core import AlgoHint, ConvAlgo
 from spconv.csrc.sparse.gather import GatherCPU
 
 from .alloc import ExternalAllocator
 from cumm.common import CompileInfo
 from .inference import InferenceOps
+if CUMM_HIP_BUILD:
+    from cumm.gemm.algospec.core import (_AMD_MFMA_GFX, AMD_WMMA_GFX11,
+                                         AMD_WMMA_GFX12, AMD_WMMA_GFX1250,
+                                         get_available_algo_str_from_gfx)
 
 class ExternalSpconvMatmul(pccm.Class):
     """a helper class to warp matmul operations
@@ -454,12 +458,114 @@ class ConvTuneResult(pccm.Class, pccm.pybind.PybindClassMixin):
         return code.ret("bool")
 
 
+
+
+def _get_algo_checks():
+    """C++ for the tuners' get_all_available: which kernels the current GPU
+    can run, and when they must be compiled at run time."""
+    if CUMM_HIP_BUILD:
+        # select by gfx target; HIP has no PTX, so kernels for a GPU the
+        # extension wasn't built for are compiled at run time.
+        hip_prelude = """auto avail_algos = HipDeviceAlgos::get_available_algo_str_from_gfx(
+            HipDeviceAlgos::get_device_gfx());
+        bool arch_compiled = CompileInfo::hip_arch_is_compiled(
+            HipDeviceAlgos::get_device_gfx());
+        """
+        arch_check = """            if (!HipDeviceAlgos::algo_is_available(avail_algos, desp.algo)){
+                continue;
+            }
+"""
+        compiled_check = """                if (!arch_compiled){
+                    desp2.is_nvrtc = true;
+                }
+"""
+        return hip_prelude, arch_check, compiled_check
+    arch_check = """            if (arch < desp.min_arch){
+                continue;
+            }
+"""
+    compiled_check = """                if (!CompileInfo::arch_is_compiled_gemm(arch)){
+                    if (!CompileInfo::gemm_algo_can_use_ptx(desp.min_arch, arch)){
+                        if (CompileInfo::algo_can_be_nvrtc_compiled(desp.min_arch)){
+                            desp2.is_nvrtc = true;
+                        }else{
+                            continue;
+                        }
+                    }
+                }
+"""
+    return "", arch_check, compiled_check
+
+
+class HipDeviceAlgos(pccm.Class):
+    """kernel families of the current AMD GPU. HIP major/minor numbers
+    collide across GPUs (gfx90a and gfx1030 report 9.0 and 10.3, gfx11
+    GPUs share 11.0), so kernels are selected by gfx target instead."""
+    def __init__(self):
+        super().__init__()
+        self.add_dependency(TensorView)
+        self.add_include("algorithm", "mutex", "string", "unordered_map",
+                         "vector")
+
+    @pccm.static_function
+    def get_device_gfx(self):
+        code = pccm.code()
+        code.raw(f"""
+        static std::mutex mutex;
+        static std::unordered_map<int, std::string> cache;
+        int dev;
+        checkCudaErrors(cudaGetDevice(&dev));
+        std::lock_guard<std::mutex> guard(mutex);
+        auto it = cache.find(dev);
+        if (it != cache.end()){{
+            return it->second;
+        }}
+        cudaDeviceProp prop;
+        checkCudaErrors(cudaGetDeviceProperties(&prop, dev));
+        std::string gfx(prop.gcnArchName);
+        gfx = gfx.substr(0, gfx.find(':'));
+        cache[dev] = gfx;
+        return gfx;
+        """)
+        return code.ret("std::string")
+
+    @pccm.static_function
+    def get_available_algo_str_from_gfx(self):
+        code = pccm.code()
+        code.arg("gfx", "std::string")
+        all_gfx = (_AMD_MFMA_GFX + AMD_WMMA_GFX11 + AMD_WMMA_GFX12 +
+                   AMD_WMMA_GFX1250)
+        for gfx in all_gfx:
+            algos = get_available_algo_str_from_gfx(gfx)
+            res = ", ".join(pccm.literal(a) for a in algos)
+            code.raw(f"""
+            if (gfx == {pccm.literal(gfx)}){{
+                return {{{res}}};
+            }}
+            """)
+        res = ", ".join(pccm.literal(a) for a in get_available_algo_str_from_gfx(""))
+        code.raw(f"return {{{res}}};")
+        return code.ret("std::vector<std::string>")
+
+    @pccm.static_function
+    def algo_is_available(self):
+        code = pccm.code()
+        code.arg("algos", "const std::vector<std::string>&")
+        code.arg("algo", "const std::string&")
+        code.raw(f"""
+        return std::find(algos.begin(), algos.end(), algo) != algos.end();
+        """)
+        return code.ret("bool")
+
+
 class GemmTunerSimple(pccm.ParameterizedClass):
 
     def __init__(self, gemm_cu: Optional[GemmMainUnitTest]):
         super().__init__()
         self.add_dependency(ExternalAllocator, GemmTuneResult, TensorView,
                             GemmBasicHost, CompileInfo)
+        if CUMM_HIP_BUILD:
+            self.add_dependency(HipDeviceAlgos)
         if gemm_cu is not None:
             self.add_param_class("gemm", gemm_cu, "GemmMain")
         if not CUMM_CPU_ONLY_BUILD:
@@ -539,7 +645,7 @@ class GemmTunerSimple(pccm.ParameterizedClass):
         code.arg("arch", "std::tuple<int, int>")
         code.arg("shuffle_type", "int")
         code.arg("use_tf32", "bool", "true")
-
+        hip_prelude, arch_check, compiled_check = _get_algo_checks()
         code.raw(f"""
         if (trans_c){{
             trans_a = !trans_a;
@@ -549,7 +655,7 @@ class GemmTunerSimple(pccm.ParameterizedClass):
             trans_c = false;
         }}
         // auto avail_algos = get_available_algo_str_from_arch(arch);
-        std::vector<tv::gemm::GemmAlgoDesp> finally_algos;
+        {hip_prelude}std::vector<tv::gemm::GemmAlgoDesp> finally_algos;
         static_key_t static_key = std::make_tuple(trans_a, trans_b, trans_c, int(a.dtype()),
             int(b.dtype()), int(c.dtype()), shuffle_type);
         if (static_key_to_desps_.find(static_key) == static_key_to_desps_.end()){{
@@ -557,10 +663,7 @@ class GemmTunerSimple(pccm.ParameterizedClass):
         }}
         auto& desps = static_key_to_desps_.at(static_key);
         for (auto& desp : desps){{
-            if (arch < desp.min_arch){{
-                continue;
-            }}
-            if (arch >= std::make_tuple(7, 5) && desp.algo == {pccm.literal(GemmAlgo.Volta.value)}){{
+{arch_check}            if (arch >= std::make_tuple(7, 5) && desp.algo == {pccm.literal(GemmAlgo.Volta.value)}){{
                 continue;
             }}
             if (!use_tf32){{
@@ -579,16 +682,7 @@ class GemmTunerSimple(pccm.ParameterizedClass):
                         continue;
                     }}
                 }}
-                if (!CompileInfo::arch_is_compiled_gemm(arch)){{
-                    if (!CompileInfo::gemm_algo_can_use_ptx(desp.min_arch, arch)){{
-                        if (CompileInfo::algo_can_be_nvrtc_compiled(desp.min_arch)){{
-                            desp2.is_nvrtc = true;
-                        }}else{{
-                            continue;
-                        }}
-                    }}
-                }}
-                finally_algos.push_back(desp2);
+{compiled_check}                finally_algos.push_back(desp2);
             }}
         }}
         std::sort(finally_algos.begin(), finally_algos.end(), [](auto a, auto b){{return a.min_arch > b.min_arch;}});
@@ -922,6 +1016,8 @@ class ConvTunerSimple(pccm.ParameterizedClass):
         super().__init__()
         self.add_dependency(ExternalAllocator, ConvTuneResult, TensorView,
                             GemmBasicHost, CompileInfo)
+        if CUMM_HIP_BUILD:
+            self.add_dependency(HipDeviceAlgos)
         if conv_cu is not None:
             self.add_param_class("conv", conv_cu, "ConvMain")
         if not CUMM_CPU_ONLY_BUILD:
@@ -1013,6 +1109,37 @@ class ConvTunerSimple(pccm.ParameterizedClass):
                  "cumm.tensorview.Tensor = Tensor()")
         code.arg("scale", "tv::Tensor", "tv::Tensor()",
                  "cumm.tensorview.Tensor = Tensor()")
+        hip_prelude, arch_check, compiled_check = _get_algo_checks()
+        if CUMM_HIP_BUILD:
+            fp16_check = ""
+            # SIMT f16 only for shapes no matrix instruction kernel supports
+            fp16_filter = f"""
+        if (is_fp16){{
+            std::vector<tv::gemm::ConvAlgoDesp> matrix_algos;
+            for (auto& desp : finally_algos){{
+                if (desp.algo != {pccm.literal(GemmAlgo.Simt.value)}){{
+                    matrix_algos.push_back(desp);
+                }}
+            }}
+            if (!matrix_algos.empty()){{
+                finally_algos = matrix_algos;
+            }}
+        }}
+"""
+        else:
+            fp16_check = f"""            if (arch >= std::make_tuple(7, 0) && is_fp16){{
+                // skip simt fp16 kernels if we have tensor core
+                if (desp.algo == {pccm.literal(GemmAlgo.Simt.value)}){{
+                    continue;
+                }}
+                if (use_f32_as_accum){{
+                    if (desp.dacc == tv::float16){{
+                        continue;
+                    }}
+                }}
+            }}
+"""
+            fp16_filter = ""
         code.raw(f"""
         tv::gemm::ConvOpType op_type_cpp = static_cast<tv::gemm::ConvOpType>(op_type);
 
@@ -1036,7 +1163,7 @@ class ConvTunerSimple(pccm.ParameterizedClass):
         }}
         use_f32_as_accum = false;
 
-        std::vector<tv::gemm::ConvAlgoDesp> finally_algos;
+        {hip_prelude}std::vector<tv::gemm::ConvAlgoDesp> finally_algos;
         static_key_t static_key = std::make_tuple(
             layout_i, layout_w, layout_o,
             interleave_i, interleave_w, interleave_o, inp.dtype(),
@@ -1046,10 +1173,7 @@ class ConvTunerSimple(pccm.ParameterizedClass):
         }}
         auto& desps = static_key_to_desps_.at(static_key);
         for (auto& desp : desps){{
-            if (arch < desp.min_arch){{
-                continue;
-            }}
-            if (arch >= std::make_tuple(7, 5) && desp.algo == {pccm.literal(GemmAlgo.Volta.value)}){{
+{arch_check}            if (arch >= std::make_tuple(7, 5) && desp.algo == {pccm.literal(GemmAlgo.Volta.value)}){{
                 continue;
             }}
             if (!use_tf32){{
@@ -1058,18 +1182,7 @@ class ConvTunerSimple(pccm.ParameterizedClass):
                     continue;
                 }}
             }}
-            if (arch >= std::make_tuple(7, 0) && is_fp16){{
-                // skip simt fp16 kernels if we have tensor core
-                if (desp.algo == {pccm.literal(GemmAlgo.Simt.value)}){{
-                    continue;
-                }}
-                if (use_f32_as_accum){{
-                    if (desp.dacc == tv::float16){{
-                        continue;
-                    }}
-                }}
-            }}
-
+{fp16_check}
             int ldi = inp.dim(-1);
             int ldw = weight.dim(-1);
             int ldo = out.dim(-1);
@@ -1102,16 +1215,7 @@ class ConvTunerSimple(pccm.ParameterizedClass):
                         continue;
                     }}
                 }}
-                if (!CompileInfo::arch_is_compiled_gemm(arch)){{
-                    if (!CompileInfo::gemm_algo_can_use_ptx(desp.min_arch, arch)){{
-                        if (CompileInfo::algo_can_be_nvrtc_compiled(desp.min_arch)){{
-                            desp2.is_nvrtc = true;
-                        }}else{{
-                            continue;
-                        }}
-                    }}
-                }}
-                if (require_dynamic_mask){{
+{compiled_check}                if (require_dynamic_mask){{
                     if (!desp.dynamic_mask){{
                         continue;
                     }}
@@ -1123,7 +1227,7 @@ class ConvTunerSimple(pccm.ParameterizedClass):
                 finally_algos.push_back(desp2);
             }}
         }}
-        std::sort(finally_algos.begin(), finally_algos.end(), [](auto a, auto b){{return a.min_arch > b.min_arch;}});
+{fp16_filter}        std::sort(finally_algos.begin(), finally_algos.end(), [](auto a, auto b){{return a.min_arch > b.min_arch;}});
         return finally_algos;
         """)
         return code.ret("std::vector<tv::gemm::ConvAlgoDesp>",
