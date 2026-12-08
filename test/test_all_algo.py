@@ -319,7 +319,7 @@ class SparseConvTester:
             output_tv = torch.from_numpy(self.output).cuda()
         return inp_tv, weight_tv, output_tv
 
-def _test_impgemm_conv_cuda(subm: bool, dtypes=None):
+def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False):
     ndim = 3
     np.random.seed(50005)
     dtype_to_tol = {
@@ -368,7 +368,6 @@ def _test_impgemm_conv_cuda(subm: bool, dtypes=None):
         ConvAlgo.MaskImplicitGemm,
     ]
     arch = torch.cuda.get_device_capability()
-    force_nvrtc = False
     for shape, bs, C, K, k, s, p, d, algo, dtype_outdtype in tqdm.tqdm(params_grid(
             shapes, batchsizes, in_channels, out_channels, ksizes,
             strides, paddings, dilations, algos, dtypes)):
@@ -723,7 +722,7 @@ def _test_impgemm_conv_cuda(subm: bool, dtypes=None):
                                 print(f"{desp}, Error={error_norm}, {spk}")
                             assert error_norm < 10 * multipler
 
-def _test_native_conv_cuda(subm: bool):
+def _test_native_conv_cuda(subm: bool, force_nvrtc: bool = False):
     ndim = 3
     dtype_to_tol = {
         np.float32: (1e-4, 1e-4),
@@ -751,11 +750,10 @@ def _test_native_conv_cuda(subm: bool):
 
     arch = torch.cuda.get_device_capability()
     stream = get_current_stream()
-    force_nvrtc = False
     for shape, bs, C, K, k, s, p, d, dtype in tqdm.tqdm(params_grid(
             shapes, batchsizes, in_channels, out_channels, ksizes,
             strides, paddings, dilations, dtypes)):
-        tester = SparseConvTester(ConvAlgo.Native, subm, shape, bs, dtype, 1500, K, C, k, s, p, d, check_bias=True, check_act=True)
+        tester = SparseConvTester(ConvAlgo.Native, subm, shape, bs, dtype, dtype, 1500, K, C, k, s, p, d, check_bias=True, check_act=True)
         bias = None
         if tester.check_bias:
             bias = tv.from_numpy(tester.bias).cuda()
@@ -1037,6 +1035,18 @@ def test_all_algo_float():
     dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
     _test_impgemm_conv_cuda(True, dtypes)
     _test_impgemm_conv_cuda(False, dtypes)
+
+
+def test_all_algo_native():
+    _test_native_conv_cuda(True)
+    _test_native_conv_cuda(False)
+
+
+def test_all_algo_runtime_compiled():
+    # every kernel compiled at run time instead of the prebuilt one
+    dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
+    _test_impgemm_conv_cuda(True, dtypes, force_nvrtc=True)
+    _test_native_conv_cuda(True, force_nvrtc=True)
 
 
 if __name__ == "__main__":
