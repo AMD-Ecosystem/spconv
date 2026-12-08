@@ -1339,71 +1339,68 @@ if not SPCONV_INT8_DEBUG:
                         int8_inference=True),
     ])
 
-# AMD GPUs (ROCm): the NVIDIA tensor core kernels above are not built.
-# Matrix kernels use MFMA (CDNA) or WMMA (RDNA) instructions with f16
-# inputs and f32 accumulation; int8 inference runs on DP4A SIMT kernels.
-# warp tile M/N must be multiples of 16 and warp K equal to tile K.
-# 64x64 warp tiles spill registers with the gfx11 WMMA operand layout,
-# so WMMA uses smaller warp tiles.
-_AMD_SHUFFLE_TILES = {
-    GemmAlgo.AmdMfma: [((64, 64, 32), (32, 32, 32)),
-                       ((128, 64, 32), (64, 32, 32)),
-                       ((64, 128, 32), (32, 64, 32)),
-                       ((128, 128, 32), (64, 64, 32))],
-    GemmAlgo.AmdWmma: [((64, 64, 32), (32, 32, 32)),
-                       ((128, 64, 32), (64, 32, 32)),
-                       ((64, 128, 32), (32, 64, 32)),
-                       ((128, 128, 32), (64, 32, 32))],
-}
-_AMD_FWD_TILES = {
-    GemmAlgo.AmdMfma: [((32, 64, 32), (32, 32, 32)),
-                       ((64, 32, 32), (32, 32, 32)),
-                       ((64, 64, 32), (32, 32, 32)),
-                       ((128, 64, 32), (64, 32, 32)),
-                       ((64, 128, 32), (32, 64, 32)),
-                       ((128, 128, 32), (64, 64, 32))],
-    GemmAlgo.AmdWmma: [((32, 64, 32), (32, 32, 32)),
-                       ((64, 32, 32), (32, 32, 32)),
-                       ((64, 64, 32), (32, 32, 32)),
-                       ((128, 64, 32), (64, 32, 32)),
-                       ((64, 128, 32), (32, 64, 32)),
-                       ((128, 128, 32), (64, 32, 32))],
-}
-# tile K of a backward weight kernel must divide the forward tile M.
-_AMD_BWD_WEIGHT_TILES = [((32, 64, 32), (32, 32, 32)),
-                         ((64, 32, 32), (32, 32, 32)),
-                         ((64, 64, 32), (32, 32, 32)),
-                         ((128, 64, 32), (64, 32, 32))]
-
-
-def _gen_amd_shuffle_params(algo: GemmAlgo):
-    res: List[GemmAlgoParams] = []
-    for ts, wts in _AMD_SHUFFLE_TILES[algo]:
-        res.extend(
-            gen_shuffle_params(ts, wts, ["f16,f16,f16,f32,f32"],
-                               "f16,f16,f16,f32,f32", 2, algo,
-                               TensorOp((16, 16, 16))))
-    return res
-
-
-def _gen_amd_conv_params(algo: GemmAlgo):
-    res = []
-    for op_types, tiles in [(ConvFwdAndBwdInput, _AMD_FWD_TILES[algo]),
-                            (ConvBwdWeight, _AMD_BWD_WEIGHT_TILES)]:
-        for ts, wts in tiles:
-            for apv in [0, 1]:
-                res.extend(
-                    gen_conv_params(op_types, ts, wts, NDIM_DONT_CARE,
-                                    ConvIterAlgo.Optimized, 2,
-                                    "f16,f16,f16,f32,f32", NHWC, NHWC, NHWC,
-                                    algo, TensorOp((16, 16, 16)),
-                                    mask_sparse=True,
-                                    increment_k_first=True,
-                                    access_per_vector=apv))
-    return res
-
-
 if CUMM_HIP_BUILD:
+    # AMD GPUs (ROCm): the NVIDIA tensor core kernels above are not built.
+    # Matrix kernels use MFMA (CDNA) or WMMA (RDNA) instructions with f16
+    # inputs and f32 accumulation; int8 inference runs on DP4A SIMT kernels.
+    # warp tile M/N must be multiples of 16 and warp K equal to tile K.
+    # 64x64 warp tiles spill registers with the gfx11 WMMA operand layout,
+    # so WMMA uses smaller warp tiles.
+    _AMD_SHUFFLE_TILES = {
+        GemmAlgo.AmdMfma: [((64, 64, 32), (32, 32, 32)),
+                           ((128, 64, 32), (64, 32, 32)),
+                           ((64, 128, 32), (32, 64, 32)),
+                           ((128, 128, 32), (64, 64, 32))],
+        GemmAlgo.AmdWmma: [((64, 64, 32), (32, 32, 32)),
+                           ((128, 64, 32), (64, 32, 32)),
+                           ((64, 128, 32), (32, 64, 32)),
+                           ((128, 128, 32), (64, 32, 32))],
+    }
+    _AMD_FWD_TILES = {
+        GemmAlgo.AmdMfma: [((32, 64, 32), (32, 32, 32)),
+                           ((64, 32, 32), (32, 32, 32)),
+                           ((64, 64, 32), (32, 32, 32)),
+                           ((128, 64, 32), (64, 32, 32)),
+                           ((64, 128, 32), (32, 64, 32)),
+                           ((128, 128, 32), (64, 64, 32))],
+        GemmAlgo.AmdWmma: [((32, 64, 32), (32, 32, 32)),
+                           ((64, 32, 32), (32, 32, 32)),
+                           ((64, 64, 32), (32, 32, 32)),
+                           ((128, 64, 32), (64, 32, 32)),
+                           ((64, 128, 32), (32, 64, 32)),
+                           ((128, 128, 32), (64, 32, 32))],
+    }
+    # tile K of a backward weight kernel must divide the forward tile M.
+    _AMD_BWD_WEIGHT_TILES = [((32, 64, 32), (32, 32, 32)),
+                             ((64, 32, 32), (32, 32, 32)),
+                             ((64, 64, 32), (32, 32, 32)),
+                             ((128, 64, 32), (64, 32, 32))]
+
+    def _gen_amd_shuffle_params(algo: GemmAlgo):
+        res: List[GemmAlgoParams] = []
+        for ts, wts in _AMD_SHUFFLE_TILES[algo]:
+            res.extend(
+                gen_shuffle_params(ts, wts, ["f16,f16,f16,f32,f32"],
+                                   "f16,f16,f16,f32,f32", 2, algo,
+                                   TensorOp((16, 16, 16))))
+        return res
+
+    def _gen_amd_conv_params(algo: GemmAlgo):
+        res = []
+        for op_types, tiles in [(ConvFwdAndBwdInput, _AMD_FWD_TILES[algo]),
+                                (ConvBwdWeight, _AMD_BWD_WEIGHT_TILES)]:
+            for ts, wts in tiles:
+                for apv in [0, 1]:
+                    res.extend(
+                        gen_conv_params(op_types, ts, wts, NDIM_DONT_CARE,
+                                        ConvIterAlgo.Optimized, 2,
+                                        "f16,f16,f16,f32,f32", NHWC, NHWC, NHWC,
+                                        algo, TensorOp((16, 16, 16)),
+                                        mask_sparse=True,
+                                        increment_k_first=True,
+                                        access_per_vector=apv))
+        return res
+
     SHUFFLE_AMD_PARAMS = (_gen_amd_shuffle_params(GemmAlgo.AmdMfma) +
                           _gen_amd_shuffle_params(GemmAlgo.AmdWmma))
     IMPLGEMM_AMD_PARAMS = (_gen_amd_conv_params(GemmAlgo.AmdMfma) +
