@@ -81,3 +81,13 @@ def test_int8_inference_has_kernels():
     assert desps
     assert all(d.is_int8_inference for d in desps)
     assert {d.algo for d in desps} == {GemmAlgo.SimtDP4A.value}
+
+
+def test_available_algo_str_follows_gfx():
+    from cumm.gemm.algospec.core import get_available_algo_str_from_gfx
+    from spconv.algo import CONV_CPP, GEMM_CPP
+    expected = get_available_algo_str_from_gfx(
+        tv.get_device_arch().split(":")[0])
+    arch = torch.cuda.get_device_capability()
+    assert GEMM_CPP.get_available_algo_str_from_arch(arch) == expected
+    assert CONV_CPP.get_available_algo_str_from_arch(arch) == expected

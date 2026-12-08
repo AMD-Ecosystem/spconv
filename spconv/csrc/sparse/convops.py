@@ -622,6 +622,14 @@ class GemmTunerSimple(pccm.ParameterizedClass):
     def get_available_algo_str_from_arch(self):
         code = pccm.code()
         code.arg("arch", "std::tuple<int, int>")
+        if CUMM_HIP_BUILD:
+            # major/minor numbers collide across AMD GPUs: answer for the
+            # gfx target of the current device, as the tuners select
+            code.raw(f"""
+            return HipDeviceAlgos::get_available_algo_str_from_gfx(
+                HipDeviceAlgos::get_device_gfx());
+            """)
+            return code.ret("std::vector<std::string>")
         code.raw(f"""
         std::vector<std::string> res;
         """)
@@ -1078,6 +1086,14 @@ class ConvTunerSimple(pccm.ParameterizedClass):
     def get_available_algo_str_from_arch(self):
         code = pccm.code()
         code.arg("arch", "std::tuple<int, int>")
+        if CUMM_HIP_BUILD:
+            # major/minor numbers collide across AMD GPUs: answer for the
+            # gfx target of the current device, as the tuners select
+            code.raw(f"""
+            return HipDeviceAlgos::get_available_algo_str_from_gfx(
+                HipDeviceAlgos::get_device_gfx());
+            """)
+            return code.ret("std::vector<std::string>")
         code.raw(f"""
         std::vector<std::string> res;
         """)
