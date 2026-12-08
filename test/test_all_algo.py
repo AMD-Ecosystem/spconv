@@ -319,7 +319,7 @@ class SparseConvTester:
             output_tv = torch.from_numpy(self.output).cuda()
         return inp_tv, weight_tv, output_tv
 
-def _test_impgemm_conv_cuda(subm: bool):
+def _test_impgemm_conv_cuda(subm: bool, dtypes=None):
     ndim = 3
     np.random.seed(50005)
     dtype_to_tol = {
@@ -333,7 +333,8 @@ def _test_impgemm_conv_cuda(subm: bool):
     # dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
     # dtypes = [np.float16]
     # dtypes = [(np.int8, np.int8), (np.int8, np.float32), (np.int8, np.float16)]
-    dtypes = [(np.int8, np.int8)]
+    if dtypes is None:
+        dtypes = [(np.int8, np.int8)]
     # dtypes = [(np.float16, np.float16)]
 
     test_case = TestCase()
@@ -1030,6 +1031,12 @@ def test_all_algo_unit():
     _test_impgemm_conv_cuda(False)
     # _test_native_conv_cuda(True)
     # _test_native_conv_cuda(False)
+
+
+def test_all_algo_float():
+    dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
+    _test_impgemm_conv_cuda(True, dtypes)
+    _test_impgemm_conv_cuda(False, dtypes)
 
 
 if __name__ == "__main__":
