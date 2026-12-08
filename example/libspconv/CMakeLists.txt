@@ -10,7 +10,15 @@ endif()
 
 set(CUMM_DISABLE_CMAKE_INSTALL ON CACHE BOOL "enable X functionality" FORCE)
 
-add_subdirectory(cumm)
+if(SPCONV_USE_HIP)
+  # the generated sources take cumm's headers from CUMM_INCLUDE_PATH: the
+  # include directory of the ROCm build of cumm that generated them
+  if(NOT CUMM_INCLUDE_PATH)
+    message(FATAL_ERROR "SPCONV_USE_HIP needs CUMM_INCLUDE_PATH, the include directory of the ROCm build of cumm")
+  endif()
+else()
+  add_subdirectory(cumm)
+endif()
 add_subdirectory(spconv)
 
 if(SPCONV_USE_HIP)
