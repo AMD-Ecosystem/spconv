@@ -319,7 +319,8 @@ class SparseConvTester:
             output_tv = torch.from_numpy(self.output).cuda()
         return inp_tv, weight_tv, output_tv
 
-def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False):
+def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False,
+                            int8_comp_dtype=np.float32):
     ndim = 3
     np.random.seed(50005)
     dtype_to_tol = {
@@ -374,7 +375,7 @@ def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False):
         dtype, out_dtype = dtype_outdtype
         if (C % 16 != 0 or K % 16 != 0) and dtype == np.int8:
             continue
-        dcomp = np.float32
+        dcomp = int8_comp_dtype
         check_int8_infer = True
         if dtype != np.int8:
             check_int8_infer = False
@@ -386,7 +387,7 @@ def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False):
         multipler = max(multipler, 1.0)
         # print(num_batch)
         tester = SparseConvTester(algo, subm, shape, bs, dtype, out_dtype, num_batch, K, C, k, s, p, d, 
-            check_bias=True, check_act=True, check_int8_infer=check_int8_infer, dtype_comp=np.float32)
+            check_bias=True, check_act=True, check_int8_infer=check_int8_infer, dtype_comp=dcomp)
         enable_dy_mask = tester.kv > 32
         output_add_cuda = tv.from_numpy(tester.output_add).cuda()
         bias = None
@@ -1029,6 +1030,12 @@ def test_all_algo_unit():
     _test_impgemm_conv_cuda(False)
     # _test_native_conv_cuda(True)
     # _test_native_conv_cuda(False)
+
+
+def test_all_algo_int8_f16_epilogue():
+    # int8 inference with f16 bias and scales
+    _test_impgemm_conv_cuda(True, int8_comp_dtype=np.float16)
+    _test_impgemm_conv_cuda(False, int8_comp_dtype=np.float16)
 
 
 def test_all_algo_float():
