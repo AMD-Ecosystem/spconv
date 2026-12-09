@@ -103,7 +103,13 @@ class SparseConvTester:
                                                 self.padding, self.dilation)
         else:
             out_shape = shape
-        self.scales = np.random.uniform(0.5, 1.5, size=K).astype(dtype_comp)
+        if dtype_comp == np.float16:
+            # f16 epilogue: scales on a 1/8 grid and biases on a 1/4 grid keep
+            # scale * acc + bias exact in f16 for every unsaturated output, so a
+            # fused multiply-add and separate rounded ops give the same result.
+            self.scales = (np.random.randint(4, 13, size=K) / 8).astype(dtype_comp)
+        else:
+            self.scales = np.random.uniform(0.5, 1.5, size=K).astype(dtype_comp)
 
         sparse_dict = generate_sparse_data(shape, [N] * bs, C)
 
@@ -185,7 +191,11 @@ class SparseConvTester:
                 self.out_inds.shape[0], K
             ]).astype(out_dtype)
             self.output_add_scale = 14.2
-            if check_int8_infer:
+            if check_int8_infer and dtype_comp == np.float16:
+                self.bias = (np.random.randint(-20, 21, size=[
+                    K
+                ]) / 4).astype(dtype_comp)
+            elif check_int8_infer:
                 self.bias = np.random.uniform(-5, 5, size=[
                     K
                 ]).astype(dtype_comp)
