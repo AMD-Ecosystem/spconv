@@ -67,9 +67,6 @@ if project_is_installed(PACKAGE_NAME) and project_is_editable(
     ]
     build_kwargs = {}
     if CUMM_HIP_BUILD:
-        # cumm's hipBLASLt header maps only the handle functions of
-        # cuBLASLt, so the cuBLASLt debug matmul isn't built on HIP.
-        cus = [c for c in cus if not isinstance(c, SimpleExternalSpconvMatmul)]
         from cumm.common import get_hip_build_kwargs
         build_kwargs = get_hip_build_kwargs()
         # rocThrust and rocPRIM need C++17

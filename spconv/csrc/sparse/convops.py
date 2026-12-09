@@ -87,7 +87,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
     def __init__(self):
         super().__init__()
         self.add_dependency(TensorView, ExternalAllocator)
-        self.build_meta.add_libraries("cublasLt")
+        self.build_meta.add_libraries("hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
         self.add_include("cublasLt.h")
         self.add_member("alloc_", "ExternalAllocator&")
         self.add_member("handle_", "cublasLtHandle_t", "0")

@@ -135,9 +135,6 @@ def main(include: str,
     if not CUMM_HIP_BUILD:
         gen_cmake(libname, cus, include, src, namespace_prefix=prefix)
         return
-    # cumm's hipBLASLt header maps only the handle functions of cuBLASLt,
-    # so the cuBLASLt matmul isn't generated for ROCm.
-    cus = [c for c in cus if not isinstance(c, SimpleExternalSpconvMatmul)]
     hip_options = _hip_compile_options(cus, prefix)
     # rocThrust and rocPRIM need C++17
     gen_cmake(libname, cus, include, src, namespace_prefix=prefix,
