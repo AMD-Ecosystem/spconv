@@ -1406,18 +1406,16 @@ if CUMM_HIP_BUILD:
     IMPLGEMM_AMD_PARAMS = (_gen_amd_conv_params(GemmAlgo.AmdMfma) +
                            _gen_amd_conv_params(GemmAlgo.AmdWmma))
 
-    # int8 inference forward kernels. "s8,s8,s8,s32,f16" (f16 epilogue,
-    # int8 output) is left out: cumm's half to int8 conversion doesn't
-    # compile in the HIP host pass.
+    # int8 inference forward kernels
     IMPLGEMM_SIMT_INT8_PARAMS = []
     for _ts, _wts in [((64, 64, 32), (32, 32, 32)), ((32, 64, 32), (32, 32, 32)),
                       ((64, 32, 32), (32, 32, 32)), ((128, 64, 32), (64, 32, 32))]:
         IMPLGEMM_SIMT_INT8_PARAMS.extend(
             gen_conv_params(ConvFwd, _ts, _wts, NDIM_DONT_CARE,
                             ConvIterAlgo.Optimized, 2, [
-                                "s8,s8,s8,s32,f32", "s8,s8,f32,s32,f32",
-                                "s8,s8,f32,s32,f16", "s8,s8,f16,s32,f32",
-                                "s8,s8,f16,s32,f16"
+                                "s8,s8,s8,s32,f32", "s8,s8,s8,s32,f16",
+                                "s8,s8,f32,s32,f32", "s8,s8,f32,s32,f16",
+                                "s8,s8,f16,s32,f32", "s8,s8,f16,s32,f16"
                             ],
                             NHWC,
                             NHWC,
