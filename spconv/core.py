@@ -1345,7 +1345,8 @@ if CUMM_HIP_BUILD:
     # inputs and f32 accumulation; int8 inference runs on DP4A SIMT kernels.
     # warp tile M/N must be multiples of 16 and warp K equal to tile K.
     # 64x64 warp tiles spill registers with the gfx11 WMMA operand layout,
-    # so WMMA uses smaller warp tiles.
+    # so WMMA uses smaller warp tiles. Tile K 64 lets gfx1250 step K by 32
+    # (its 16x16x32 instruction); 128x128x64 exceeds 64 KiB of shared memory.
     _AMD_SHUFFLE_TILES = {
         GemmAlgo.AmdMfma: [((64, 64, 32), (32, 32, 32)),
                            ((128, 64, 32), (64, 32, 32)),
@@ -1354,7 +1355,9 @@ if CUMM_HIP_BUILD:
         GemmAlgo.AmdWmma: [((64, 64, 32), (32, 32, 32)),
                            ((128, 64, 32), (64, 32, 32)),
                            ((64, 128, 32), (32, 64, 32)),
-                           ((128, 128, 32), (64, 32, 32))],
+                           ((128, 128, 32), (64, 32, 32)),
+                           ((128, 64, 64), (64, 32, 64)),
+                           ((64, 128, 64), (32, 64, 64))],
     }
     _AMD_FWD_TILES = {
         GemmAlgo.AmdMfma: [((32, 64, 32), (32, 32, 32)),
@@ -1368,7 +1371,9 @@ if CUMM_HIP_BUILD:
                            ((64, 64, 32), (32, 32, 32)),
                            ((128, 64, 32), (64, 32, 32)),
                            ((64, 128, 32), (32, 64, 32)),
-                           ((128, 128, 32), (64, 32, 32))],
+                           ((128, 128, 32), (64, 32, 32)),
+                           ((128, 64, 64), (64, 32, 64)),
+                           ((64, 128, 64), (32, 64, 64))],
     }
     # tile K of a backward weight kernel must divide the forward tile M.
     _AMD_BWD_WEIGHT_TILES = [((32, 64, 32), (32, 32, 32)),
@@ -1390,7 +1395,10 @@ if CUMM_HIP_BUILD:
         for op_types, tiles in [(ConvFwdAndBwdInput, _AMD_FWD_TILES[algo]),
                                 (ConvBwdWeight, _AMD_BWD_WEIGHT_TILES)]:
             for ts, wts in tiles:
-                for apv in [0, 1]:
+                # at tile K 64, loading one element at a time needs a
+                # predicate mask wider than 32 bits, which cumm does not
+                # generate correctly
+                for apv in ([0, 1] if ts[2] == 32 else [1]):
                     res.extend(
                         gen_conv_params(op_types, ts, wts, NDIM_DONT_CARE,
                                         ConvIterAlgo.Optimized, 2,

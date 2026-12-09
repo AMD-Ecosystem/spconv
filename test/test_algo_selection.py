@@ -58,6 +58,8 @@ def test_f16_conv_unaligned_channels_use_matrix_kernels():
     assert desps
     assert {d.algo for d in desps} == {family}
     assert all(d.access_per_vector == 0 for d in desps)
+    # tile K 64 kernels load full vectors only
+    assert {d.tile_shape[2] for d in desps} == {32}
 
 
 # backward weight kernels run with the mask width of the forward kernel,
@@ -85,6 +87,51 @@ def test_f16_gemm_uses_matrix_kernels():
     assert desps
     assert desps[0].algo == family
 
+
+
+def _matrix_tile_ks(family):
+    # WMMA tables add tile K 64 kernels (gfx1250 steps K by 32 in them);
+    # MFMA tables have tile K 32 only
+    return {32, 64} if family == GemmAlgo.AmdWmma.value else {32}
+
+
+@pytest.mark.parametrize("op_type",
+                         [ConvOpType.kForward, ConvOpType.kBackwardInput])
+@pytest.mark.parametrize("c", [64, 128])
+def test_f16_conv_matrix_tile_k(op_type, c):
+    family = _matrix_family()
+    desps = _conv_algos(tv.float16, c, c, op_type)
+    assert {d.tile_shape[2] for d in desps} == _matrix_tile_ks(family)
+
+
+def test_f16_conv_backward_weight_follows_forward_tiles():
+    family = _matrix_family()
+    fwd_desps = _conv_algos(tv.float16, 64, 64)
+    mask_widths = {d.tile_shape[0] for d in fwd_desps}
+    assert mask_widths == {32, 64, 128}
+    for mask_width in mask_widths:
+        desps = _conv_algos(tv.float16, 64, 64, ConvOpType.kBackwardWeight,
+                            mask_width=mask_width)
+        assert desps
+        assert {d.algo for d in desps} == {family}
+        assert all(mask_width % d.tile_shape[2] == 0 for d in desps)
+
+
+@pytest.mark.parametrize("trans_a, trans_b, shuffle_type", [
+    (False, True, ShuffleStrideType.ShuffleAC),
+    (True, False, ShuffleStrideType.ShuffleAB),
+])
+def test_f16_gemm_matrix_tile_k(trans_a, trans_b, shuffle_type):
+    from spconv.algo import GEMM_CPP
+    family = _matrix_family()
+    a = tv.zeros([1000, 64], tv.float16, 0)
+    b = tv.zeros([1000 if trans_a else 64, 64], tv.float16, 0)
+    c = tv.zeros([64 if trans_a else 1000, 64], tv.float16, 0)
+    desps = GEMM_CPP.get_all_available(a, b, c, trans_a, trans_b, False,
+                                       torch.cuda.get_device_capability(),
+                                       shuffle_type.value, False)
+    matrix_desps = [d for d in desps if d.algo == family]
+    assert {d.tile_shape[2] for d in matrix_desps} == _matrix_tile_ks(family)
 
 def test_int8_inference_has_kernels():
     bias = tv.zeros([64], tv.float32, 0)
