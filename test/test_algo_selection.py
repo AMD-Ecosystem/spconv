@@ -88,7 +88,6 @@ def test_f16_gemm_uses_matrix_kernels():
     assert desps[0].algo == family
 
 
-
 def _matrix_tile_ks(family):
     # WMMA tables add tile K 64 kernels (gfx1250 steps K by 32 in them);
     # MFMA tables have tile K 32 only
@@ -119,6 +118,7 @@ def test_f16_conv_backward_weight_follows_forward_tiles():
 
 @pytest.mark.parametrize("trans_a, trans_b, shuffle_type", [
     (False, True, ShuffleStrideType.ShuffleAC),
+    (False, False, ShuffleStrideType.ShuffleAC),
     (True, False, ShuffleStrideType.ShuffleAB),
 ])
 def test_f16_gemm_matrix_tile_k(trans_a, trans_b, shuffle_type):
@@ -132,6 +132,7 @@ def test_f16_gemm_matrix_tile_k(trans_a, trans_b, shuffle_type):
                                        shuffle_type.value, False)
     matrix_desps = [d for d in desps if d.algo == family]
     assert {d.tile_shape[2] for d in matrix_desps} == _matrix_tile_ks(family)
+
 
 def test_int8_inference_has_kernels():
     bias = tv.zeros([64], tv.float32, 0)
