@@ -15,7 +15,8 @@ if [ "$(python -c 'import cumm.constants as c; print(int(getattr(c, "CUMM_HIP_BU
         exit 1
     fi
     CUMM_INCLUDE=$(python -c 'from cumm.constants import TENSORVIEW_INCLUDE_PATH; print(TENSORVIEW_INCLUDE_PATH)')
-    CMAKE_ARGS=(-DSPCONV_USE_HIP=ON -DCUMM_INCLUDE_PATH="$CUMM_INCLUDE" -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DCMAKE_HIP_COMPILER="$ROCM_ROOT/lib/llvm/bin/clang++")
+    HIP_ARCHS=$(python -c 'from cumm.common import get_hip_archs; print(";".join(get_hip_archs()))')
+    CMAKE_ARGS=(-DSPCONV_USE_HIP=ON -DCUMM_INCLUDE_PATH="$CUMM_INCLUDE" -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DCMAKE_HIP_COMPILER="$ROCM_ROOT/lib/llvm/bin/clang++" -DCMAKE_HIP_ARCHITECTURES="$HIP_ARCHS")
 else
     git clone https://github.com/FindDefinition/cumm.git $SCRIPT_DIR/cumm
     export CUMM_CUDA_VERSION=11.4 # cuda version, required but only used for flag selection when build libspconv.
