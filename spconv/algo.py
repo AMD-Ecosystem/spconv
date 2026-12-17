@@ -36,7 +36,8 @@ from cumm.tensorview.gemm import ConvParams, GemmAlgoDesp, GemmParams
 from cumm import dtypes
 
 from spconv.constants import (NDIM_DONT_CARE, SPCONV_BWD_SPLITK,
-                              SPCONV_NVRTC_MODE, SPCONV_DEBUG_NVRTC_KERNELS)
+                              SPCONV_NVRTC_MODE, SPCONV_DEBUG_NVRTC_KERNELS,
+                              CUMM_HIP_BUILD)
 from spconv.core import ALL_IMPGEMM_PARAMS, AlgoHint, ConvAlgo, ALL_NATIVE_PARAMS
 from spconv.core_cc.cumm.conv.main import ConvMainUnitTest
 from spconv.core_cc.cumm.gemm.main import GemmMainUnitTest
@@ -53,8 +54,24 @@ from spconv.core_cc.csrc.sparse.convops import GemmTuneResult, ConvTuneResult
 from spconv.core_cc.csrc.sparse.convops.gemmops import GemmTunerSimple as GemmTunerSimpleBase
 from spconv.core_cc.csrc.sparse.convops.convops import ConvTunerSimple as ConvTunerSimpleBase
 
+if CUMM_HIP_BUILD:
+    from cumm.gemm.algospec.core import get_available_algo_str_from_gfx
+
 ALL_ALGO_DESPS = GemmMainUnitTest.get_all_algo_desp()
 ALL_CONV_ALGO_DESPS = ConvMainUnitTest.get_all_conv_algo_desp()
+
+
+def _get_available_algos(arch: Tuple[int, int]):
+    """kernel families the current GPU can run, and whether the extension
+    has machine code for it. On HIP, major/minor numbers collide across
+    GPUs, so both are decided by the gfx target."""
+    if CUMM_HIP_BUILD:
+        gfx = tv.get_device_arch().split(":")[0]
+        return (get_available_algo_str_from_gfx(gfx),
+                CompileInfo.hip_arch_is_compiled(gfx))
+    return (get_available_algo_str_from_arch(arch),
+            CompileInfo.arch_is_compiled_gemm(arch))
+
 
 
 class SimpleGemmAlgoMeta:
@@ -318,7 +335,7 @@ class SimpleGemm:
             trans_a, trans_b = trans_b, trans_a
             a, b = b, a
             trans_c = False
-        avail_algos = get_available_algo_str_from_arch(arch)
+        avail_algos, arch_compiled = _get_available_algos(arch)
         finally_algos: List[GemmAlgoDesp] = []
         # print(self.static_key_to_desps)
         static_key = (trans_a, trans_b, trans_c, a.dtype, b.dtype, c.dtype,
@@ -332,7 +349,10 @@ class SimpleGemm:
             return finally_algos
         # print(desps)
         for desp in desps:
-            if arch < desp.min_arch:
+            if CUMM_HIP_BUILD:
+                if desp.algo not in avail_algos:
+                    continue
+            elif arch < desp.min_arch:
                 continue
             # skip volta tensor op since it is very slow in architectures except volta.
             if arch >= (7, 5) and desp.algo == GemmAlgo.Volta.value:
@@ -347,9 +367,10 @@ class SimpleGemm:
                 if desp.is_nvrtc:
                     if not CompileInfo.algo_can_be_nvrtc_compiled(desp.min_arch):
                         continue
-                if not CompileInfo.arch_is_compiled_gemm(arch):
-                    # use PTX of possible
-                    if not CompileInfo.gemm_algo_can_use_ptx(desp.min_arch, arch):
+                if not arch_compiled:
+                    # use PTX of possible. HIP has no PTX: kernels for a GPU
+                    # the extension wasn't built for are compiled at run time.
+                    if CUMM_HIP_BUILD or not CompileInfo.gemm_algo_can_use_ptx(desp.min_arch, arch):
                         if CompileInfo.algo_can_be_nvrtc_compiled(desp.min_arch):
                             # compiled kernel can't use PTX, for example, desp need at least sm_80 and only sm_75+PTX is compiled
                             # all sm_80 code of this desp is invalid, we must use nvrtc.
@@ -690,7 +711,7 @@ class SimpleConv:
                           use_tf32: bool = True,
                           bias: tv.Tensor = tv.Tensor(),
                           scale: tv.Tensor = tv.Tensor()):
-        avail_algos = get_available_algo_str_from_arch(arch)
+        avail_algos, arch_compiled = _get_available_algos(arch)
         finally_algos: List[ConvAlgoDesp] = []
         is_fp16 = inp.dtype == tv.float16 and weight.dtype == tv.float16 # and out.dtype == tv.float16
         use_f32_as_accum = False
@@ -719,7 +740,10 @@ class SimpleConv:
         if desps is None or len(desps) == 0:
             return finally_algos
         for desp in desps:
-            if arch < desp.min_arch:
+            if CUMM_HIP_BUILD:
+                if desp.algo not in avail_algos:
+                    continue
+            elif arch < desp.min_arch:
                 continue
             # skip volta tensor op since it is very slow in architectures except volta.
             if arch >= (7, 5) and desp.algo == GemmAlgo.Volta.value:
@@ -728,7 +752,7 @@ class SimpleConv:
                 if (desp.tensorop[0] > 0 and inp.dtype == tv.float32 
                         and weight.dtype == tv.float32 and out.dtype == tv.float32):
                     continue
-            if arch >= (7, 0) and is_fp16:
+            if arch >= (7, 0) and is_fp16 and not CUMM_HIP_BUILD:
                 if desp.algo == GemmAlgo.Simt:
                     continue
                 if use_f32_as_accum:
@@ -757,9 +781,10 @@ class SimpleConv:
                 if desp.is_nvrtc:
                     if not CompileInfo.algo_can_be_nvrtc_compiled(desp.min_arch):
                         continue
-                if not CompileInfo.arch_is_compiled_gemm(arch):
-                    # use PTX of possible
-                    if not CompileInfo.gemm_algo_can_use_ptx(desp.min_arch, arch):
+                if not arch_compiled:
+                    # use PTX of possible. HIP has no PTX: kernels for a GPU
+                    # the extension wasn't built for are compiled at run time.
+                    if CUMM_HIP_BUILD or not CompileInfo.gemm_algo_can_use_ptx(desp.min_arch, arch):
                         if CompileInfo.algo_can_be_nvrtc_compiled(desp.min_arch):
                             # compiled kernel can't use PTX, for example, desp need at least sm_80 and only sm_75+PTX is compiled
                             # all sm_80 code of this desp is invalid, we must use nvrtc.
@@ -777,6 +802,11 @@ class SimpleConv:
                     if desp.dynamic_mask:
                         continue 
                 finally_algos.append(desp)
+        if CUMM_HIP_BUILD and is_fp16:
+            # SIMT f16 only for shapes no matrix instruction kernel supports
+            matrix_algos = [d for d in finally_algos if d.algo != GemmAlgo.Simt.value]
+            if matrix_algos:
+                finally_algos = matrix_algos
         return finally_algos
 
     def get_tuned_algo(self,
