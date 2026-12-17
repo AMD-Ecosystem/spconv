@@ -103,7 +103,13 @@ class SparseConvTester:
                                                 self.padding, self.dilation)
         else:
             out_shape = shape
-        self.scales = np.random.uniform(0.5, 1.5, size=K).astype(dtype_comp)
+        if dtype_comp == np.float16:
+            # f16 epilogue: scales on a 1/8 grid and biases on a 1/4 grid keep
+            # scale * acc + bias exact in f16 for every unsaturated output, so a
+            # fused multiply-add and separate rounded ops give the same result.
+            self.scales = (np.random.randint(4, 13, size=K) / 8).astype(dtype_comp)
+        else:
+            self.scales = np.random.uniform(0.5, 1.5, size=K).astype(dtype_comp)
 
         sparse_dict = generate_sparse_data(shape, [N] * bs, C)
 
@@ -185,7 +191,11 @@ class SparseConvTester:
                 self.out_inds.shape[0], K
             ]).astype(out_dtype)
             self.output_add_scale = 14.2
-            if check_int8_infer:
+            if check_int8_infer and dtype_comp == np.float16:
+                self.bias = (np.random.randint(-20, 21, size=[
+                    K
+                ]) / 4).astype(dtype_comp)
+            elif check_int8_infer:
                 self.bias = np.random.uniform(-5, 5, size=[
                     K
                 ]).astype(dtype_comp)
@@ -319,7 +329,8 @@ class SparseConvTester:
             output_tv = torch.from_numpy(self.output).cuda()
         return inp_tv, weight_tv, output_tv
 
-def _test_impgemm_conv_cuda(subm: bool):
+def _test_impgemm_conv_cuda(subm: bool, dtypes=None, force_nvrtc: bool = False,
+                            int8_comp_dtype=np.float32):
     ndim = 3
     np.random.seed(50005)
     dtype_to_tol = {
@@ -333,7 +344,8 @@ def _test_impgemm_conv_cuda(subm: bool):
     # dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
     # dtypes = [np.float16]
     # dtypes = [(np.int8, np.int8), (np.int8, np.float32), (np.int8, np.float16)]
-    dtypes = [(np.int8, np.int8)]
+    if dtypes is None:
+        dtypes = [(np.int8, np.int8)]
     # dtypes = [(np.float16, np.float16)]
 
     test_case = TestCase()
@@ -367,14 +379,13 @@ def _test_impgemm_conv_cuda(subm: bool):
         ConvAlgo.MaskImplicitGemm,
     ]
     arch = torch.cuda.get_device_capability()
-    force_nvrtc = False
     for shape, bs, C, K, k, s, p, d, algo, dtype_outdtype in tqdm.tqdm(params_grid(
             shapes, batchsizes, in_channels, out_channels, ksizes,
             strides, paddings, dilations, algos, dtypes)):
         dtype, out_dtype = dtype_outdtype
         if (C % 16 != 0 or K % 16 != 0) and dtype == np.int8:
             continue
-        dcomp = np.float32
+        dcomp = int8_comp_dtype
         check_int8_infer = True
         if dtype != np.int8:
             check_int8_infer = False
@@ -386,7 +397,7 @@ def _test_impgemm_conv_cuda(subm: bool):
         multipler = max(multipler, 1.0)
         # print(num_batch)
         tester = SparseConvTester(algo, subm, shape, bs, dtype, out_dtype, num_batch, K, C, k, s, p, d, 
-            check_bias=True, check_act=True, check_int8_infer=check_int8_infer, dtype_comp=np.float32)
+            check_bias=True, check_act=True, check_int8_infer=check_int8_infer, dtype_comp=dcomp)
         enable_dy_mask = tester.kv > 32
         output_add_cuda = tv.from_numpy(tester.output_add).cuda()
         bias = None
@@ -722,7 +733,7 @@ def _test_impgemm_conv_cuda(subm: bool):
                                 print(f"{desp}, Error={error_norm}, {spk}")
                             assert error_norm < 10 * multipler
 
-def _test_native_conv_cuda(subm: bool):
+def _test_native_conv_cuda(subm: bool, force_nvrtc: bool = False):
     ndim = 3
     dtype_to_tol = {
         np.float32: (1e-4, 1e-4),
@@ -750,11 +761,10 @@ def _test_native_conv_cuda(subm: bool):
 
     arch = torch.cuda.get_device_capability()
     stream = get_current_stream()
-    force_nvrtc = False
     for shape, bs, C, K, k, s, p, d, dtype in tqdm.tqdm(params_grid(
             shapes, batchsizes, in_channels, out_channels, ksizes,
             strides, paddings, dilations, dtypes)):
-        tester = SparseConvTester(ConvAlgo.Native, subm, shape, bs, dtype, 1500, K, C, k, s, p, d, check_bias=True, check_act=True)
+        tester = SparseConvTester(ConvAlgo.Native, subm, shape, bs, dtype, dtype, 1500, K, C, k, s, p, d, check_bias=True, check_act=True)
         bias = None
         if tester.check_bias:
             bias = tv.from_numpy(tester.bias).cuda()
@@ -1030,6 +1040,30 @@ def test_all_algo_unit():
     _test_impgemm_conv_cuda(False)
     # _test_native_conv_cuda(True)
     # _test_native_conv_cuda(False)
+
+
+def test_all_algo_int8_f16_epilogue():
+    # int8 inference with f16 bias and scales
+    _test_impgemm_conv_cuda(True, int8_comp_dtype=np.float16)
+    _test_impgemm_conv_cuda(False, int8_comp_dtype=np.float16)
+
+
+def test_all_algo_float():
+    dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
+    _test_impgemm_conv_cuda(True, dtypes)
+    _test_impgemm_conv_cuda(False, dtypes)
+
+
+def test_all_algo_native():
+    _test_native_conv_cuda(True)
+    _test_native_conv_cuda(False)
+
+
+def test_all_algo_runtime_compiled():
+    # every kernel compiled at run time instead of the prebuilt one
+    dtypes = [(np.float32, np.float32), (np.float16, np.float16)]
+    _test_impgemm_conv_cuda(True, dtypes, force_nvrtc=True)
+    _test_native_conv_cuda(True, force_nvrtc=True)
 
 
 if __name__ == "__main__":
