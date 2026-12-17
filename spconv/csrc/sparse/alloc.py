@@ -232,6 +232,7 @@ class StaticAllocator(ExternalAllocator):
     def __init__(self):
         super().__init__()
         self.add_dependency(TensorView)
+        self.add_include("numeric")
         self.add_member("tensor_dict_", "std::unordered_map<std::string, tv::Tensor>")
         self.add_member("repr_", "std::string")
         self.add_member("thrust_tmp_tensor_", "tv::Tensor")
