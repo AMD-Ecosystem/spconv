@@ -16,7 +16,20 @@ if [ "$(python -c 'import cumm.constants as c; print(int(getattr(c, "CUMM_HIP_BU
     fi
     CUMM_INCLUDE=$(python -c 'from cumm.constants import TENSORVIEW_INCLUDE_PATH; print(TENSORVIEW_INCLUDE_PATH)')
     HIP_ARCHS=$(python -c 'from cumm.common import get_hip_archs; print(";".join(get_hip_archs()))')
-    CMAKE_ARGS=(-DSPCONV_USE_HIP=ON -DCUMM_INCLUDE_PATH="$CUMM_INCLUDE" -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DCMAKE_HIP_COMPILER="$ROCM_ROOT/lib/llvm/bin/clang++" -DCMAKE_HIP_ARCHITECTURES="$HIP_ARCHS")
+    HIP_CLANG="$ROCM_ROOT/lib/llvm/bin/clang++"
+    if [ "$(python -c 'import sys; print(sys.platform)')" = "win32" ]; then
+        # Windows (from a Visual Studio developer shell, tools/msvc_setup.ps1):
+        # the Visual Studio generators have no HIP language, and the ROCm clang
+        # compiles the C++ files too. The build type is set at configure time
+        # because the default is Debug, with the debug C runtime.
+        ROCM_ROOT=$(python -c 'from cumm.constants import CUMM_ROCM_PATH; print(CUMM_ROCM_PATH.as_posix())')
+        HIP_CLANG="$ROCM_ROOT/lib/llvm/bin/clang++.exe"
+        CMAKE_ARGS=(-DCMAKE_CXX_COMPILER="$HIP_CLANG" -DCMAKE_BUILD_TYPE=Release)
+        if [ -z "${CMAKE_GENERATOR:-}" ]; then
+            CMAKE_ARGS+=(-G Ninja)
+        fi
+    fi
+    CMAKE_ARGS+=(-DSPCONV_USE_HIP=ON -DCUMM_INCLUDE_PATH="$CUMM_INCLUDE" -DCMAKE_PREFIX_PATH="$ROCM_ROOT" -DCMAKE_HIP_COMPILER="$HIP_CLANG" -DCMAKE_HIP_ARCHITECTURES="$HIP_ARCHS")
 else
     git clone https://github.com/FindDefinition/cumm.git $SCRIPT_DIR/cumm
     export CUMM_CUDA_VERSION=11.4 # cuda version, required but only used for flag selection when build libspconv.

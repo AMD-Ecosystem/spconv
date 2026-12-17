@@ -195,9 +195,22 @@ spconv builds for AMD GPUs on top of a cumm build for ROCm (see "Build for AMD G
 4. ```git clone https://github.com/traveller59/spconv```, ```cd ./spconv```, ```pip install --no-build-isolation -e .```
 5. in python, ```import spconv``` and wait for build finish.
 
-GPU targets come from ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942``` or ```"gfx90a;gfx942;gfx1100"```); the default is the GPUs of the machine. For a wheel, run ```tools/build-wheels-rocm.sh``` in step 4 instead (it runs ```pip wheel``` with ```SPCONV_DISABLE_JIT=1```); the wheel needs only the ROCm runtime packages (```rocm[libraries]```) at run time, including for kernels compiled at run time. The package is named after the ROCm version of the cumm build, for example ```spconv-rocm102``` for ROCm 10.2, and needs the ```cumm-rocm102``` package of that version.
+On Windows:
 
-f16 convolutions use the matrix instruction kernels of the GPU: MFMA on CDNA GPUs (gfx90a, gfx942, gfx950) and WMMA on RDNA GPUs (gfx1100-gfx1103, gfx1150-gfx1153, gfx1200, gfx1201) and on gfx1250. int8 inference uses DP4A SIMT kernels. Kernels for a GPU that the package wasn't built for are compiled at run time with hipRTC, which needs the system C++ headers (build-essential).
+0. uninstall spconv and cumm installed by pip
+1. install visual studio 2019 or newer. make sure C++ development component is installed. install the ROCm SDK and the device package of each GPU target from the ROCm package index, for example ```pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,devel]==10.2.*" rocm-sdk-device-gfx1151```, and a ROCm build of PyTorch
+2. set [powershell script execution policy](https://docs.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-7.1)
+3. start a new powershell, run ```tools/msvc_setup.ps1```
+4. ```pip install pccm ccimport pybind11 fire numpy```
+5. ```git clone https://github.com/FindDefinition/cumm```, ```cd ./cumm```, ```pip install --no-build-isolation -e .```
+6. ```git clone https://github.com/traveller59/spconv```, ```cd ./spconv```, ```pip install --no-build-isolation -e .```
+7. in python, ```import spconv``` and wait for build finish.
+
+For a wheel on Windows, run ```$Env:SPCONV_DISABLE_JIT = "1"```, ```$Env:CUMM_DISABLE_JIT = "1"``` and ```pip wheel . -v --no-deps --no-build-isolation -w dist``` in step 6 instead of ```pip install```.
+
+GPU targets come from ```CUMM_HIP_ARCH_LIST``` (for example ```gfx942``` or ```"gfx90a;gfx942;gfx1100"```); the default is the GPUs of the machine. For a wheel on Linux, run ```tools/build-wheels-rocm.sh``` in step 4 instead (it runs ```pip wheel``` with ```SPCONV_DISABLE_JIT=1```); the wheel needs only the ROCm runtime packages (```rocm[libraries]```) at run time, including for kernels compiled at run time. The package is named after the ROCm version of the cumm build, for example ```spconv-rocm102``` for ROCm 10.2, and needs the ```cumm-rocm102``` package of that version.
+
+f16 convolutions use the matrix instruction kernels of the GPU: MFMA on CDNA GPUs (gfx90a, gfx942, gfx950) and WMMA on RDNA GPUs (gfx1100-gfx1103, gfx1150-gfx1153, gfx1200, gfx1201) and on gfx1250. int8 inference uses DP4A SIMT kernels. Kernels for a GPU that the package wasn't built for are compiled at run time with hipRTC, which needs the system C++ headers: build-essential on Linux; on Windows, the C++ development component of Visual Studio, with Python run from a shell set up by ```tools/msvc_setup.ps1```, where hipRTC finds those headers.
 
 ### Build wheel from source (not recommend, this is done in CI.)
 

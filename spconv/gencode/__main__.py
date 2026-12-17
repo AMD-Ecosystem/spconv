@@ -1,9 +1,11 @@
+import itertools
 import os
 import re
 from pathlib import Path
 from typing import Dict, List
 
 import fire
+from ccimport.compat import InWindows
 from cumm.common import CompileInfo
 from cumm.conv.main import ConvMainUnitTest
 from cumm.gemm.main import GemmMainUnitTest
@@ -22,10 +24,13 @@ from cumm.conv.bases import ConvLayout, ConvLayoutType, ConvOpType
 from spconv.csrc.sparse.inference import InferenceOps
 
 
-def _hip_compile_options(cus, prefix: str) -> Dict[str, List[str]]:
+def _hip_compile_options(cus, prefix: str):
     """HIP compile options of each class: gen_cmake declares only CUDA
     compile options, so a ROCm build compiles the .cu sources of each object
-    library as HIP with the clang++ options of its class."""
+    library as HIP with the clang++ options of its class.
+    On Windows, gen_cmake gives the .cc sources the options of MSVC, but
+    the ROCm clang compiles them, so they get the clang++ options of their
+    class too (with the defines of the MSVC options)."""
     from ccimport.buildtools.writer import default_build_meta
     from pccm.core import CodeGenerator
     # called before gen_cmake, which adds the prefix to the namespaces
@@ -34,7 +39,9 @@ def _hip_compile_options(cus, prefix: str) -> Dict[str, List[str]]:
     uid_to_meta, global_meta = cg.construct_build_meta(user_cus)
     global_meta = global_meta + default_build_meta()
     global_flags = global_meta.get_global_cflags().get("clang++", [])
+    global_cl_flags = global_meta.get_global_cflags().get("cl", [])
     res: Dict[str, List[str]] = {}
+    cxx_res: Dict[str, List[str]] = {}
     for cu in user_cus:
         flags: List[str] = []
         skip_next = False
@@ -49,16 +56,44 @@ def _hip_compile_options(cus, prefix: str) -> Dict[str, List[str]]:
             if f.startswith(("--offload-arch=", "--rocm-path=")) or f in flags:
                 continue
             flags.append(f)
-        res["_".join(prefix.split(".") + [cu.camelcase_uid])] = flags
-    res[""] = [str(p) for p in global_meta.libpaths]
-    return res
+        target = "_".join(prefix.split(".") + [cu.camelcase_uid])
+        res[target] = flags
+        if InWindows:
+            cxx_flags = [f for f in flags if f != "-fno-gpu-rdc"]
+            cl_flags = uid_to_meta[cu.uid].get_all_cflags().get("cl", []) + global_cl_flags
+            for f in cl_flags:
+                if f.startswith("/D") and "-D" + f[2:] not in cxx_flags:
+                    cxx_flags.append("-D" + f[2:])
+            cxx_res[target] = cxx_flags
+    res[""] = [Path(p).as_posix() for p in global_meta.libpaths]
+    return res, cxx_res
 
 
-def _write_hip_cmake(src: str, libname: str, options: Dict[str, List[str]]):
+def _fix_windows_cmake(src: str):
+    """gen_cmake writes Windows paths with backslashes into the CMake lists,
+    which CMake reads as escape sequences; CMake takes forward slashes.
+    The object files of each library also get a short build directory: with
+    the build directories named after the long source directories, their
+    paths exceed 260 characters, which CMake can't open when it collects the
+    symbols the DLL exports."""
+    for path in Path(src).rglob("CMakeLists.txt"):
+        text = path.read_text()
+        if "\\" in text:
+            path.write_text(text.replace("\\", "/"))
+    main_cmake = Path(src, "CMakeLists.txt")
+    index = itertools.count()
+    text = re.sub(r"add_subdirectory\((\S+)\)",
+                  lambda m: f"add_subdirectory({m.group(1)} {next(index)})",
+                  main_cmake.read_text())
+    main_cmake.write_text(text)
+
+
+def _write_hip_cmake(src: str, libname: str, options: Dict[str, List[str]],
+                     cxx_options: Dict[str, List[str]]):
     from cumm.common import get_hip_archs
     targets = []
     main_cmake = Path(src, "CMakeLists.txt").read_text()
-    for subdir in re.findall(r"add_subdirectory\((\S+)\)", main_cmake):
+    for subdir in re.findall(r"add_subdirectory\((\S+)(?: \S+)?\)", main_cmake):
         sub_cmake = Path(src, subdir, "CMakeLists.txt").read_text()
         targets += re.findall(r"add_library\((\S+) OBJECT", sub_cmake)
     archs = ";".join(get_hip_archs())
@@ -70,6 +105,12 @@ def _write_hip_cmake(src: str, libname: str, options: Dict[str, List[str]]):
     ]
     for target in targets:
         flags_str = "\n".join("    " + f for f in options[target])
+        if target in cxx_options:
+            cxx_flags_str = "\n".join("    " + f for f in cxx_options[target])
+            lines.append(f"""
+set_property(TARGET {target} PROPERTY COMPILE_OPTIONS "")
+target_compile_options({target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:
+{cxx_flags_str}>)""")
         lines.append(f"""
 get_target_property(_srcs {target} SOURCES)
 get_target_property(_dir {target} SOURCE_DIR)
@@ -81,6 +122,14 @@ target_compile_options({target} PRIVATE $<$<COMPILE_LANGUAGE:HIP>:
 {flags_str}>)""")
     lines.append(f"""
 target_link_libraries({libname} PRIVATE hip::host)""")
+    if InWindows:
+        # SimpleExternalSpconvMatmul passes hipBLASLt's import library to the
+        # Windows linker by path, which gen_cmake doesn't carry over; and a
+        # DLL needs its symbols exported for the example to link to it
+        lines.append(f"""
+find_package(hipblaslt REQUIRED)
+target_link_libraries({libname} PRIVATE roc::hipblaslt)
+set_target_properties({libname} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)""")
     if options[""]:
         libpaths = " ".join(f'"{p}"' for p in options[""])
         lines.append(f"target_link_directories({libname} PRIVATE {libpaths})")
@@ -135,11 +184,13 @@ def main(include: str,
     if not CUMM_HIP_BUILD:
         gen_cmake(libname, cus, include, src, namespace_prefix=prefix)
         return
-    hip_options = _hip_compile_options(cus, prefix)
+    hip_options, cxx_options = _hip_compile_options(cus, prefix)
     # rocThrust and rocPRIM need C++17
     gen_cmake(libname, cus, include, src, namespace_prefix=prefix,
               cxx_standard="17")
-    _write_hip_cmake(src, libname, hip_options)
+    if InWindows:
+        _fix_windows_cmake(src)
+    _write_hip_cmake(src, libname, hip_options, cxx_options)
 
 
 if __name__ == "__main__":

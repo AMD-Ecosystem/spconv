@@ -6,6 +6,7 @@ from cumm.conv.main import ConvMainUnitTest
 from cumm.gemm.algospec.core import (_GEMM_MIN_ARCH_TO_ALGO, GemmAlgo,
                                      ShuffleStrideType)
 from cumm.gemm.main import GemmMainUnitTest
+from ccimport.compat import InWindows
 from spconv.constants import NDIM_DONT_CARE, SPCONV_BWD_SPLITK, AllocKeys, CUMM_HIP_BUILD
 from spconv.core import AlgoHint, ConvAlgo
 from spconv.csrc.sparse.gather import GatherCPU
@@ -80,6 +81,10 @@ class ExternalSpconvMatmul(pccm.Class):
         """)
         return code
 
+# MSVC can't parse the hipBLASLt headers, so on Windows the files that include
+# them are compiled as HIP by clang
+_BLASLT_SUFFIX = ".cu" if CUMM_HIP_BUILD and InWindows else ".cc"
+
 class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
     """implement gemm in cuda via cublasLt. (only support forward)
     should be used with tensorrt plugin.
@@ -87,13 +92,24 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
     def __init__(self):
         super().__init__()
         self.add_dependency(TensorView, ExternalAllocator)
-        self.build_meta.add_libraries("hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
+        import_lib = None
+        if CUMM_HIP_BUILD and InWindows:
+            # the Windows ROCm SDK has hipBLASLt's import library only as
+            # libhipblaslt.dll.a, which link.exe reads by full path
+            from cumm.constants import CUMM_ROCM_PATH
+            lib = CUMM_ROCM_PATH / "lib"
+            if not (lib / "hipblaslt.lib").exists():
+                import_lib = lib / "libhipblaslt.dll.a"
+        if import_lib is not None:
+            self.build_meta.add_ldflags("cl", f"\"{import_lib}\"")
+        else:
+            self.build_meta.add_libraries("hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
         self.add_include("cublasLt.h")
         self.add_member("alloc_", "ExternalAllocator&")
         self.add_member("handle_", "cublasLtHandle_t", "0")
 
     @pccm.pybind.mark
-    @pccm.constructor
+    @pccm.constructor(impl_file_suffix=_BLASLT_SUFFIX)
     def ctor(self):
         code = pccm.code()
         code.arg("alloc", "ExternalAllocator&")
@@ -104,7 +120,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         """)
         return code 
 
-    @pccm.destructor
+    @pccm.destructor(impl_file_suffix=_BLASLT_SUFFIX)
     def destructor(self):
         code = pccm.code()
         code.raw(f"""
@@ -114,7 +130,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         """)
         return code 
 
-    @pccm.static_function
+    @pccm.static_function(impl_file_suffix=_BLASLT_SUFFIX)
     def check_cublas_status(self):
         code = pccm.code()
         code.arg("status", "cublasStatus_t")
@@ -126,7 +142,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         """)
         return code 
 
-    @pccm.static_function
+    @pccm.static_function(impl_file_suffix=_BLASLT_SUFFIX)
     def tv_dtype_to_blaslt(self):
         code = pccm.code()
         code.arg("dtype", "tv::DType")
@@ -189,7 +205,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         code.macro_endif_()
         return code.ret("decltype(auto)")
 
-    @pccm.static_function
+    @pccm.static_function(impl_file_suffix=_BLASLT_SUFFIX)
     def matmul_colmajor(self):
         code = pccm.code()
         code.arg("handle", "cublasLtHandle_t")
@@ -329,7 +345,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         """)
         return code
 
-    @pccm.static_function
+    @pccm.static_function(impl_file_suffix=_BLASLT_SUFFIX)
     def matmul(self):
         code = pccm.code()
         code.arg("handle", "cublasLtHandle_t")
@@ -342,7 +358,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
         """)
         return code 
 
-    @pccm.member_function
+    @pccm.member_function(impl_file_suffix=_BLASLT_SUFFIX)
     def indice_conv_init_gemm(self):
         code = pccm.code()
         code.arg("features_n, filters_n", "std::string")

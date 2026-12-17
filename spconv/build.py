@@ -71,6 +71,10 @@ if project_is_installed(PACKAGE_NAME) and project_is_editable(
         build_kwargs = get_hip_build_kwargs()
         # rocThrust and rocPRIM need C++17
         build_kwargs["std"] = "c++17"
+        if InWindows:
+            # SimpleExternalSpconvMatmul's binding includes the hipBLASLt
+            # headers, which MSVC can't parse; compile the bindings with clang
+            build_kwargs["pybind_file_suffix"] = ".cu"
     pccm.builder.build_pybind(cus,
                               PACKAGE_ROOT / "core_cc",
                               namespace_root=PACKAGE_ROOT,
