@@ -22,6 +22,7 @@ from cumm.gemm import codeops
 from typing import List
 from cumm.conv.params import ConvProblem
 import numpy as np
+from spconv.constants import THRUST_PAR
 
 
 class CudaCommonKernel(pccm.ParameterizedClass):
@@ -1006,7 +1007,7 @@ class SparseConvIndicesKernel(pccm.ParameterizedClass):
         tv::dispatch<int32_t, int64_t>(indice_pairs_uniq.dtype(), [&](auto I){{
             using T = TV_DECLTYPE(I);
             thrust::device_ptr<T> ptr_tr(indice_pairs_uniq.data_ptr<T>());
-            auto thrust_ctx = thrust::cuda::par.on(reinterpret_cast<cudaStream_t>(stream_int));
+            auto thrust_ctx = {THRUST_PAR}.on(reinterpret_cast<cudaStream_t>(stream_int));
             thrust::sort(thrust_ctx, ptr_tr, ptr_tr + uniq_size);
             auto new_end = thrust::unique(thrust_ctx, ptr_tr, ptr_tr + uniq_size);
             num_out_act = new_end - ptr_tr - 1;

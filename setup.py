@@ -35,7 +35,21 @@ cuda_ver = os.environ.get("CUMM_CUDA_VERSION", "")
 #                                     nvcc_version_str)[0]
 #     cuda_ver = version_str
 
-if cuda_ver:
+try:
+    from cumm.constants import CUMM_HIP_BUILD, CUMM_ROCM_BUILD_VERSION
+except ImportError:
+    # cumm not installed yet, or a cumm release without ROCm support
+    CUMM_HIP_BUILD = False
+
+if CUMM_HIP_BUILD:
+    # named after the ROCm version of the cumm build: ROCm 10.2 gives
+    # spconv-rocm102, which needs cumm-rocm102.
+    if cuda_ver:
+        raise ValueError("CUMM_CUDA_VERSION is set, but cumm is a ROCm build")
+    rocm_ver_str = "{}{}".format(*CUMM_ROCM_BUILD_VERSION)
+    RELEASE_NAME += "-rocm{}".format(rocm_ver_str)
+    deps = ["cumm-rocm{}>=0.8.2".format(rocm_ver_str)]
+elif cuda_ver:
     cuda_ver_str = cuda_ver.replace(".", "") # 10.2 to 102
 
     RELEASE_NAME += "-cu{}".format(cuda_ver_str)
@@ -144,16 +158,35 @@ class UploadCommand(Command):
 
 
 
+class HipPCCMBuild(PCCMBuild):
+    """PCCMBuild for ROCm: PCCMExtension doesn't forward the build_pybind
+    arguments that compile .cu sources with the ROCm clang, so add them
+    here."""
+    def build_extension(self, ext):
+        from cumm.common import get_hip_build_kwargs
+        hip_kwargs = get_hip_build_kwargs()
+        build_pybind = pccm.builder.build_pybind
+
+        def build_pybind_hip(*args, **kwargs):
+            kwargs.update(hip_kwargs)
+            return build_pybind(*args, **kwargs)
+
+        pccm.builder.build_pybind = build_pybind_hip
+        try:
+            return super().build_extension(ext)
+        finally:
+            pccm.builder.build_pybind = build_pybind
+
+
 disable_jit = os.getenv("SPCONV_DISABLE_JIT", None)
 
 if disable_jit is not None and disable_jit == "1":
     cmdclass = {
         'upload': UploadCommand,
-        'build_ext': PCCMBuild,
+        'build_ext': HipPCCMBuild if CUMM_HIP_BUILD else PCCMBuild,
     }
     from cumm.gemm.main import GemmMainUnitTest
-    from spconv.core import SHUFFLE_SIMT_PARAMS, SHUFFLE_VOLTA_PARAMS, SHUFFLE_TURING_PARAMS, SHUFFLE_AMPERE_PARAMS
-    from spconv.core import IMPLGEMM_SIMT_PARAMS, IMPLGEMM_VOLTA_PARAMS, IMPLGEMM_TURING_PARAMS, IMPLGEMM_AMPERE_PARAMS
+    from spconv.core import BUILD_NATIVE_PARAMS, BUILD_IMPGEMM_PARAMS
     from cumm.conv.main import ConvMainUnitTest
     from cumm.constants import CUMM_CPU_ONLY_BUILD
     from spconv.csrc.sparse.all import SpconvOps
@@ -164,9 +197,8 @@ if disable_jit is not None and disable_jit == "1":
     from spconv.csrc.sparse.convops import GemmTunerSimple, ExternalSpconvMatmul
     from spconv.csrc.sparse.convops import ConvTunerSimple, ConvGemmOps
     from spconv.csrc.sparse.inference import InferenceOps
-    all_shuffle = SHUFFLE_SIMT_PARAMS + SHUFFLE_VOLTA_PARAMS + SHUFFLE_TURING_PARAMS + SHUFFLE_AMPERE_PARAMS
-    all_imp = (IMPLGEMM_SIMT_PARAMS + IMPLGEMM_VOLTA_PARAMS +
-               IMPLGEMM_TURING_PARAMS + IMPLGEMM_AMPERE_PARAMS)
+    all_shuffle = BUILD_NATIVE_PARAMS
+    all_imp = BUILD_IMPGEMM_PARAMS
     # all_shuffle = list(filter(lambda x: not x.is_nvrtc, all_shuffle))
     # all_imp = list(filter(lambda x: not x.is_nvrtc, all_imp))
 

@@ -17,9 +17,16 @@ from pathlib import Path
 from typing import List
 from pccm.utils import project_is_editable, project_is_installed
 from cumm.gemm.constants import NVRTCMode
+from cumm import constants as _cumm_constants
 import enum 
 
 PACKAGE_NAME = "spconv"
+
+# cumm built for AMD GPUs (ROCm). cumm releases without ROCm support
+# don't define it.
+CUMM_HIP_BUILD = getattr(_cumm_constants, "CUMM_HIP_BUILD", False)
+# thrust execution policy of the GPU backend (rocThrust on ROCm)
+THRUST_PAR = "thrust::hip::par" if CUMM_HIP_BUILD else "thrust::cuda::par"
 PACKAGE_ROOT = Path(__file__).parent.resolve()
 
 EDITABLE_INSTALLED = project_is_installed(

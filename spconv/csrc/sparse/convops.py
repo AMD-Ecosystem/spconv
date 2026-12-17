@@ -6,7 +6,7 @@ from cumm.conv.main import ConvMainUnitTest
 from cumm.gemm.algospec.core import (_GEMM_MIN_ARCH_TO_ALGO, GemmAlgo,
                                      ShuffleStrideType)
 from cumm.gemm.main import GemmMainUnitTest
-from spconv.constants import NDIM_DONT_CARE, SPCONV_BWD_SPLITK, AllocKeys
+from spconv.constants import NDIM_DONT_CARE, SPCONV_BWD_SPLITK, AllocKeys, CUMM_HIP_BUILD
 from spconv.core import AlgoHint, ConvAlgo
 from spconv.csrc.sparse.gather import GatherCPU
 
@@ -82,7 +82,7 @@ class SimpleExternalSpconvMatmul(ExternalSpconvMatmul):
     def __init__(self):
         super().__init__()
         self.add_dependency(TensorView, ExternalAllocator)
-        self.build_meta.add_libraries("cublasLt")
+        self.build_meta.add_libraries("hipblaslt" if CUMM_HIP_BUILD else "cublasLt")
         self.add_include("cublasLt.h")
         self.add_member("alloc_", "ExternalAllocator&")
         self.add_member("handle_", "cublasLtHandle_t", "0")
